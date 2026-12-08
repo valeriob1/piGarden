@@ -1397,7 +1397,11 @@ case "$1" in
 		exit 1
 		;;
 esac
+# Esito del comando eseguito: va conservato, altrimenti lo script uscirebbe con
+# l'esito delle rm qui sotto (1 quando i file temporanei non esistono)
+RC=$?
 
 # Elimina eventuali file temporani utilizzati per la gestione dei cron e i messaggi per il sockt server
-rm "$TMP_CRON_FILE" 2> /dev/null
-rm "$TMP_CRON_FILE-2" 2> /dev/null
+rm -f "$TMP_CRON_FILE" "$TMP_CRON_FILE-2" 2> /dev/null
+
+exit $RC
