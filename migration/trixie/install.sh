@@ -25,7 +25,7 @@ DONGLE_MAC="24:ec:99:a6:4c:d7"
 EXPECTED_IP="192.168.20.9"
 PG=/home/pi/piGarden
 CONF=/etc/piGarden.conf
-EXPECTED_CRON_LINES=25
+EXPECTED_CRON_LINES=23
 # TEST_MODE=1 solo per il collaudo a secco in un container: salta i controlli
 # di hardware/rete e accetta un gpio finto. Mai sul Pi.
 TEST_MODE="${TEST_MODE:-0}"
