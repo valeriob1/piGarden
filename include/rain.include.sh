@@ -21,7 +21,7 @@ function check_rain_online {
 		else
 			if [ $local_epoch -gt 0 ]; then
 				current_state_rain_online='rain'
-				echo $local_epoch > "$STATUS_DIR/last_rain_online"
+				write_file "$STATUS_DIR/last_rain_online" "$local_epoch"
 			else
 				current_state_rain_online='norain'
 			fi
@@ -29,7 +29,7 @@ function check_rain_online {
 			
 			log_write "rain" "info" "check_rain_online - weather=$weather, local_epoch=$local_epoch"
 			if [ "$current_state_rain_online" != "$last_state_rain_online" ]; then
-				echo "$current_state_rain_online" > "$STATUS_DIR/last_state_rain_online"
+				write_file "$STATUS_DIR/last_state_rain_online" "$current_state_rain_online"
 				trigger_event "check_rain_online_change" "$current_state_rain_online" "$weather"
 			fi
 		fi
@@ -56,7 +56,7 @@ function check_rain_sensor {
 		if [ "$s" = "$RAIN_GPIO_STATE" ]; then
 			current_state_rain_sensor='rain'
 			local local_epoch=`date +%s`
-			echo $local_epoch > "$STATUS_DIR/last_rain_sensor"
+			write_file "$STATUS_DIR/last_rain_sensor" "$local_epoch"
 			log_write "rain" "info" "check_rain_sensor - now it's raining ($local_epoch)"
 			#return $local_epoch	
 		else
@@ -64,7 +64,7 @@ function check_rain_sensor {
 			log_write "rain" "info" "check_rain_sensor - now is not raining"
 		fi
 		if [ "$current_state_rain_sensor" != "$last_state_rain_sensor" ]; then
-			echo "$current_state_rain_sensor" > "$STATUS_DIR/last_state_rain_sensor"
+			write_file "$STATUS_DIR/last_state_rain_sensor" "$current_state_rain_sensor"
 			trigger_event "check_rain_sensor_change" "$current_state_rain_sensor"
 		fi
 		trigger_event "check_rain_sensor_after" "$current_state_rain_sensor"
@@ -79,6 +79,8 @@ function check_rain_sensor {
 # Eseguie il controllo in tempo reale sul sensore hardware e sui dati dell'ultima chiamata eseguita online
 #
 function close_all_for_rain {
+
+	close_open_too_long
 
 	#
 	# Chiude le elettrovalvole che hanno raggiunto l'umidità del terreno impostata in EVx_SENSOR_MOISTURE
@@ -151,6 +153,30 @@ function close_all_for_rain {
 }
 
 #
+# Chiude le elettrovalvole aperte da piu' di EV_MAX_OPEN_MINUTES minuti, anche se aperte con "force":
+# e' la rete di sicurezza per una chiusura programmata che non e' arrivata. Non impostato o 0: nessun limite
+#
+function close_open_too_long {
+
+	[[ "$EV_MAX_OPEN_MINUTES" =~ ^[1-9][0-9]*$ ]] || return 0
+
+	for i in $(seq $EV_TOTAL)
+	do
+		local a=EV"$i"_ALIAS
+		local al=${!a}
+		ev_get_state $i
+		[ $? -gt 0 ] || continue
+		# Il file di stato viene riscritto a ogni apertura: la sua data e' l'ora di apertura
+		local opened=`$STAT -c %Y "$STATUS_DIR/ev$i" 2> /dev/null`
+		if [ -n "$opened" ] && [ $((`date +%s` - opened)) -ge $((EV_MAX_OPEN_MINUTES * 60)) ]; then
+			log_write "irrigate" "error" "Solenoid '$al' open for more than $EV_MAX_OPEN_MINUTES minutes: closing"
+			ev_close $al
+		fi
+	done
+
+}
+
+#
 # Mostra il timestamp dell'ultima pioggia rilevato dal sensore
 #
 function last_rain_sensor_timestamp {
@@ -180,7 +206,7 @@ function reset_last_rain_sensor_timestamp {
 function reset_last_rain_online_timestamp {
 	trigger_event "reset_last_rain_online_timestamp_before" ""
 	rm "$STATUS_DIR/last_rain_online" 2> /dev/null
-	trigger_event "reset_last_rain_online_timestamp_before" ""
+	trigger_event "reset_last_rain_online_timestamp_after" ""
 	log_write "rain" "info" "reset_last_rain_online_timestamp"
 }
 

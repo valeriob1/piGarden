@@ -145,6 +145,9 @@ NOT_IRRIGATE_IF_RAIN_ONLINE=86400
 # Il parametro è simile a quello precedente, il controllo però anziché essere fatto attingendo a wunderground, viene eseguito direttamente sul sensore se installato. Inserendo il valore zero non viene eseguito nessun controllo.
 NOT_IRRIGATE_IF_RAIN_SENSOR=86400
 
+# Rete di sicurezza: chiude qualsiasi elettrovalvola aperta da più di questi minuti, anche se aperta con "force". Serve se una chiusura programmata non arriva. Richiede la schedulazione close_all_for_rain (set_cron_close_all_for_rain). Non impostato o zero: nessun limite.
+#EV_MAX_OPEN_MINUTES=60
+
 # Indirizzo ip e porta di ascolto del socket server
 TCPSERVER_IP="127.0.0.1"
 TCPSERVER_PORT="8084"

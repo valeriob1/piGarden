@@ -29,7 +29,7 @@ function sensor_get_state {
 # $1 alias del sensore
 #
 function sensor_alias2number {
-	for i in $(seq $EV_TOTAL)
+	for i in $(seq $SENSOR_TOTAL)
 	do
 		local a=SENSOR"$i"_ALIAS
 		local av=${!a}
@@ -50,7 +50,7 @@ function sensor_alias2number {
 #
 function sensor_alias_exists {
 	local vret='FALSE'
-	for i in $(seq $EV_TOTAL)
+	for i in $(seq $SENSOR_TOTAL)
 	do
 		local a=SENSOR"$i"_ALIAS
 		local av=${!a}
@@ -106,6 +106,11 @@ function sensor_status {
 # $3 stato da imopostare
 #
 function sensor_status_set {
+	# La tipologia entra nel nome di un file: si accettano solo quelle note
+	if [[ ! " $SENSOR_STATE_TYPE " == *" $2 "* ]] || [ -z "$2" ]; then
+		log_write "sensor" "error" "Wrong sensor state type: $2"
+		return 1
+	fi
 	sensor_alias2number $1
 	local i=$?
 	sensor_set_state $i $2 $3
@@ -185,6 +190,12 @@ function ev_check_moisture {
 		return
 	fi
 
+	# Nessuna lettura dal sensore: e' come non averlo
+	if ! [[ "$moisture" =~ ^[0-9]+$ ]]; then
+		echo -1
+		return
+	fi
+
 	if [ $moisture -gt $max_moisture ]; then
 		log_write "sensor" "info" "ev_check_moisture_autoclose: humidity of the \"$sa\" sensor reached: $moisture%"
 		echo $moisture
@@ -232,6 +243,12 @@ function ev_check_moisture_autoclose {
 	fi
 
 	if [ $autoclose -ne 1 ]; then
+		echo -1
+		return
+	fi
+
+	# Nessuna lettura dal sensore: e' come non averlo
+	if ! [[ "$moisture" =~ ^[0-9]+$ ]]; then
 		echo -1
 		return
 	fi

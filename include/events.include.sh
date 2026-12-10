@@ -100,7 +100,7 @@ function trigger_event {
 				if [ $ec -ne 0 ]; then
 					CURRENT_EVENT="$EVENT"
 					mqtt_status &
-					log_write "Stop events chain for exit code $ec in $current_event_dir/$f"
+					log_write "event" "warning" "Stop events chain for exit code $ec in $current_event_dir/$f"
 					return $ec
 				fi
 			fi

@@ -12,8 +12,6 @@ function initialize {
 
 	log_write "general" "info" "Run initialize"
 
-	unlock
-
 	trigger_event "init_before" ""
 
 	# Inizializza i driver gpio
@@ -136,20 +134,29 @@ function ev_open {
 		return
 	fi
 
-	lock
+	if ! lock; then
+		log_write "irrigate" "error" "Solenoid '$1' not open: lock not available"
+		message_write "warning" "Solenoid not open: system busy"
+		return 1
+	fi
 
 	# Gestisce l'apertura dell'elettrovalvola in base alla tipologia (monostabile / bistabile) 
+	local rc=0
 	if [ "$EV_MONOSTABLE" == "1" ] || [ "$EV_IS_REMOTE" == "1" ] || [ "$EV_IS_MONOSTABLE" == "1" ]; then
-		drv_rele_close "$g"
-		if [ $? -eq 1 ]; then
-			unlock
-			return 1
-		fi
+		drv_rele_close "$g" || rc=1
 	else
 		supply_positive
-		drv_rele_close "$g"
+		drv_rele_close "$g" || rc=1
 		sleep 1
+		drv_rele_open "$g" || rc=1
+	fi
+	if [ "$rc" -ne 0 ]; then
+		# Apertura a meta': prova a riportare il rele' a riposo, per non lasciare acqua aperta
 		drv_rele_open "$g"
+		unlock
+		log_write "irrigate" "error" "Solenoid '$1' not open: relay not responding"
+		message_write "warning" "Solenoid not open: relay not responding"
+		return 1
 	fi
 
 	ev_set_state $EVNUM $state
@@ -202,26 +209,41 @@ function ev_open_in {
 		return 1
 	fi
 
+	ev_alias2number "$alias" > /dev/null 2>&1
+
 	trigger_event "ev_open_in_before" "$3" "$4" "$1" "$2"
+	if [ $? -ne 0 ]; then
+		log_write "irrigate" "warning" "Solenoid '$alias' not scheduled due to external event"
+		message_write "warning" "Solenoid not open due to external event"
+		mqtt_status
+		return
+	fi
 
-	gpio_alias2number $alias > /dev/null 2>&1
-
-	minute_start=$(($minute_start + 1))
-	minute_stop=$(($minute_start + $minute_stop))
+	# 10#: senza, "08" e "09" sarebbero numeri ottali non validi
+	minute_start=$((10#$minute_start + 1))
+	minute_stop=$(($minute_start + 10#$minute_stop))
 	local cron_start=`date -d "today + $minute_start minutes" +"%M %H %d %m %u"`
 
 	cron_del open_in $alias > /dev/null 2>&1
 	cron_del open_in_stop $alias > /dev/null 2>&1
 
-	if [ "$minute_start" -eq "1" ]; then
-		ev_open $alias $force
-		cron_start="- - - - -"
-	else
-		cron_add open_in $cron_start "$alias" "$force"
-	fi
-	
+	# Prima si programma la chiusura e solo dopo si apre: se il crontab non e' scrivibile
+	# la valvola non deve restare aperta senza che nessuno la chiuda
 	local cron_stop=`date -d "today + $minute_stop minutes" +"%M %H %d %m %u"`
-	cron_add open_in_stop $cron_stop "$alias" 
+	if ! cron_add open_in_stop $cron_stop "$alias"; then
+		message_write "warning" "Solenoid not open: unable to schedule the closing"
+		mqtt_status
+		return 1
+	fi
+
+	if [ "$minute_start" -eq "1" ]; then
+		ev_open $alias $force || return 1
+		cron_start="- - - - -"
+	elif ! cron_add open_in $cron_start "$alias" "$force"; then
+		message_write "warning" "Unable to schedule the opening"
+		mqtt_status
+		return 1
+	fi
 
 	message_write "success" "Scheduled start successfully performed"
 
@@ -242,23 +264,37 @@ function ev_close {
 	local g=`ev_number2gpio $EVNUM`
 	local EV_IS_REMOTE_VAR=EV"$EVNUM"_REMOTE
 	local EV_IS_REMOTE=${!EV_IS_REMOTE_VAR}
+	local EV_IS_MONOSTABLE_VAR=EV"$EVNUM"_MONOSTABLE
+	local EV_IS_MONOSTABLE=${!EV_IS_MONOSTABLE_VAR}
 
 	trigger_event "ev_close_before" "$1"
 
-	lock
+	# Chiudere e' l'operazione di sicurezza: si va avanti anche se il lock non si libera
+	lock || log_write "irrigate" "warning" "Lock not available, closing solenoid '$1' anyway"
 
-	# Gestisce l'apertura dell'elettrovalvola in base alla tipologia (monostabile / bistabile)
-	if [ "$EV_MONOSTABLE" == "1" ] || [ "$EV_IS_REMOTE" == "1" ]; then
-		drv_rele_open "$g"
-		if [ $? -eq 1 ]; then
-			unlock
-			return 1
+	# Gestisce la chiusura dell'elettrovalvola in base alla tipologia (monostabile / bistabile)
+	local rc=1
+	local attempt
+	for attempt in 1 2 3
+	do
+		rc=0
+		if [ "$EV_MONOSTABLE" == "1" ] || [ "$EV_IS_REMOTE" == "1" ] || [ "$EV_IS_MONOSTABLE" == "1" ]; then
+			drv_rele_open "$g" || rc=1
+		else
+			supply_negative
+			drv_rele_close "$g" || rc=1
+			sleep 1
+			drv_rele_open "$g" || rc=1
 		fi
-	else
-		supply_negative
-		drv_rele_close "$g"
-		sleep 1
-		drv_rele_open "$g"
+		[ "$rc" -eq 0 ] && break
+		[ "$attempt" -lt 3 ] && sleep 1
+	done
+	if [ "$rc" -ne 0 ]; then
+		unlock
+		log_write "irrigate" "error" "Solenoid '$1' NOT closed: relay not responding"
+		message_write "warning" "Solenoid NOT closed: relay not responding"
+		mqtt_status
+		return 1
 	fi
 
 	ev_set_state $EVNUM 0
@@ -310,7 +346,8 @@ function log_write {
 		fi
 	fi
 
-	echo -e "`date`\t\t$1\t$2\t$3" >> $LOG_FILE
+	# printf e non echo -e: il messaggio puo' contenere testo arrivato dalla rete
+	printf '%s\t\t%s\t%s\t%s\n' "`date`" "$1" "$2" "$3" >> $LOG_FILE
 
 	log_send "$1" "$2" "`date '+%Y-%m-%d %H:%M:%S'`" "$3"
 
@@ -436,14 +473,26 @@ function message_write {
 # $2 stato da scrivere
 #
 function ev_set_state {
-	echo "$2" > "$STATUS_DIR/ev$1"
+	write_file "$STATUS_DIR/ev$1" "$2"
+}
+
+#
+# Scrive un file in un colpo solo: chi lo legge, o un'interruzione di corrente, non lo trova mai a meta'
+# $1 file
+# $2 contenuto
+#
+function write_file {
+	echo "$2" > "$1.tmp$BASHPID" && $MV -f "$1.tmp$BASHPID" "$1"
 }
 
 #
 # Legge lo stato di una elettrovalvola
 #
 function ev_get_state {
-	return `cat "$STATUS_DIR/ev$1"`
+	local state=`cat "$STATUS_DIR/ev$1" 2> /dev/null`
+	# Stato illeggibile: si considera aperta, cosi' un close_all la chiude davvero
+	[[ "$state" =~ ^[0-2]$ ]] || state=1
+	return $state
 }
 
 #
@@ -659,7 +708,8 @@ function json_status {
 	local last_rain_online=`cat "$STATUS_DIR/last_rain_online" 2> /dev/null`
 
 	local last_weather_online=`cat "$STATUS_DIR/last_weather_online" 2> /dev/null`
-	if [[ ! -z "$last_weather_online" ]]; then
+	# Un file incompleto renderebbe illeggibile l'intera risposta
+	if [[ "$last_weather_online" == \{*\} ]]; then
 		json_last_weather_online=$last_weather_online
 	fi
 
@@ -879,42 +929,35 @@ list_descendants ()
 }
 
 #
-# Gestisce l'apertura di un lock
+# Acquisisce il lock che serializza le operazioni sulle valvole e sul crontab.
+# Usa flock: se il processo che lo detiene muore, il sistema lo rilascia da solo.
+#
+# return: 0 - lock acquisito
+#	  1 - lock non disponibile dopo LOCK_TIMEOUT secondi (default 10)
 #
 function lock {
 
-	local max_time=10
-	local current_time=$(($1 + 1))
-
-	if mkdir "${LOCK_FILE}" &>/dev/null; then
-		local foo=bar
-	else
-		if [ "$current_time" -gt "$max_time" ]; then
-			log_write "general" "error" "Maximum locked time reached"
-			sleep $max_time
-			unlock
-			exit 1
-		fi
-		log_write "general" "info" "Sleep 1 second for locked state"
-		sleep 1
-		lock $current_time
-		return
+	[ -e "$LOCK_FILE" ] || : > "$LOCK_FILE"
+	# Aperto in sola lettura: basta per flock e funziona anche se il file e' di un altro utente
+	exec 9< "$LOCK_FILE"
+	if ! flock -w "${LOCK_TIMEOUT:-10}" 9; then
+		exec 9<&-
+		log_write "general" "error" "Maximum locked time reached"
+		return 1
 	fi
 
 }
 
-
-
 #
-# Chidue un lock
-# 
+# Rilascia il lock
+#
 function unlock {
 
-	rmdir "${LOCK_FILE}" &>/dev/null
+	# -u: rilascia anche per i processi in background che hanno ereditato il descrittore
+	flock -u 9 2> /dev/null
+	exec 9<&-
 
 }
-
-
 
 #
 # Invia l'identificativo univoco ad uso statistico di utilizzo
@@ -1099,8 +1142,9 @@ RELEASE_VERSION=5
 
 DIR_SCRIPT=`dirname $0`
 NAME_SCRIPT=${0##*/}
-CONFIG_ETC="/etc/piGarden.conf"
-TMP_PATH="/run/shm"
+# PIGARDEN_CONFIG e PIGARDEN_TMP servono ai test (tests/run.sh) per non toccare l'impianto vero
+CONFIG_ETC="${PIGARDEN_CONFIG:-/etc/piGarden.conf}"
+TMP_PATH="${PIGARDEN_TMP:-/run/shm}"
 if [ ! -d "$TMP_PATH" ]; then
 	TMP_PATH="/tmp"
 fi
@@ -1108,7 +1152,7 @@ TCPSERVER_PID_FILE="$TMP_PATH/piGardenTcpServer.pid"
 TCPSERVER_PID_SCRIPT=$$
 RUN_FROM_TCPSERVER=0
 TMP_CRON_FILE="$TMP_PATH/pigarden.user.cron.$$"
-LOCK_FILE="$TMP_PATH/piGarden.dir.lock"
+LOCK_FILE="$TMP_PATH/piGarden.lock"
 
 if [ -f $CONFIG_ETC ]; then
 	. $CONFIG_ETC
@@ -1156,16 +1200,6 @@ fi
 PIGARDENSCHED="0"
 if [[ -x "$PIGARDENSCHED_PATH" ]]; then
 	PIGARDENSCHED="1"
-fi
-
-# Elimina il file di lock se più vecchio di 11 secondi
-if [ -f "$LOCK_FILE" ]; then
-	max_age_lock_file=11
-	time_lock_file=`$STAT -c %Y "$LOCK_FILE"`
-	age_lock_file=$((`date +"%s"` - $time_lock_file ))
-	if [ "$age_lock_file" -gt "$max_age_lock_file" ]; then
-		rm -f "$age_lock_file"
-	fi
 fi
 
 send_identifier &

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-piGarden is a Bash script suite that manages an irrigation system built on a Raspberry Pi: it drives solenoid valves (electrovalvole) via GPIO or pluggable drivers, reads rain/soil sensors, checks online weather, schedules watering via cron, and exposes a TCP socket API and MQTT status feed for a companion web UI (piGardenWeb). There is no build step, package manager, or test suite — it's run directly as a shell script, normally on a Raspberry Pi.
+piGarden is a Bash script suite that manages an irrigation system built on a Raspberry Pi: it drives solenoid valves (electrovalvole) via GPIO or pluggable drivers, reads rain/soil sensors, checks online weather, schedules watering via cron, and exposes a TCP socket API and MQTT status feed for a companion web UI (piGardenWeb). There is no build step or package manager — it's run directly as a shell script, normally on a Raspberry Pi.
 
 ## Running it
 
@@ -16,7 +16,7 @@ Run with no arguments (or an unknown command) to print full usage (`show_usage` 
 
 It requires `/etc/piGarden.conf` to exist (copy from [conf/piGarden.conf.example](conf/piGarden.conf.example)) — the script exits immediately if that file is missing. Off a Raspberry Pi, external tool paths (`GPIO`, `JQ`, `CURL`, `CRONTAB`, `MOSQUITTO_PUB`, etc.) in that conf file won't resolve, so most commands can't actually execute; read/reason about the code instead of expecting it to run locally.
 
-There is no linter/test runner configured in this repo. If validating shell syntax, `bash -n piGarden.sh` or `shellcheck` are reasonable ad hoc choices, but neither is wired into any project command.
+Tests: `tests/run.sh [filter]` (plain bash, no framework). It needs bash 4+, jq and GNU tools, so it runs on the Pi or in a Debian container, not on macOS. Hardware is faked (`tests/fakebin/`: gpio, crontab, curl) and each test gets its own temp dir, through the `PIGARDEN_CONFIG` and `PIGARDEN_TMP` environment variables that override `/etc/piGarden.conf` and `/run/shm`; it never touches real valves, crontab or state. Run it after any change. There is no linter; `bash -n` is a reasonable ad hoc check.
 
 Ad hoc manual debug hooks exist at [debug/debug1.sh](debug/debug1.sh) and [debug/debug2.sh](debug/debug2.sh), invoked via `./piGarden.sh debug1`/`debug2` — they're empty scratch files meant to be filled in temporarily while testing on real hardware.
 
@@ -51,7 +51,9 @@ Each driver under `drv/<name>/` is a set of optionally-present include files, so
 - All tunables (GPIO pin numbers, valve aliases `EV<n>_ALIAS`/`EV<n>_GPIO`, sensor definitions `SENSOR<n>_ALIAS`, monostable vs. bistable valve behavior, weather service selection, rain-lockout durations, MQTT/socket-server credentials, external binary paths) come from `/etc/piGarden.conf`, sourced verbatim as shell at startup. [conf/piGarden.conf.example](conf/piGarden.conf.example) is the canonical annotated reference for every setting; the other `conf/piGarden.conf.*.example` files show variants for specific driver setups (remote, spb16ch, sonoff_tasmota_http, rainsensorqty).
 - Valves and sensors are addressed by 1-indexed number internally but by user-facing `ALIAS` string everywhere in the CLI/API; `ev_alias2number`/`sensor_alias2number` (both use indirect variable expansion, e.g. `EV"$i"_ALIAS`) do the lookup by scanning `1..EV_TOTAL`/`1..SENSOR_TOTAL`.
 - Bistable valves are pulsed (brief supply-voltage-reversal + relay pulse) rather than held energized; monostable valves (`EV_MONOSTABLE=1` globally, or `EV<n>_MONOSTABLE=1` per valve) and remote-driver valves are simply held open/closed instead — this branching is visible directly in `ev_open`/`ev_close` in [piGarden.sh](piGarden.sh).
-- A directory-based lock (`mkdir`/`rmdir` on `$LOCK_FILE`, in `lock`/`unlock` in [piGarden.sh](piGarden.sh)) serializes valve open/close operations, with a retry-and-give-up-after-10s policy.
+- A `flock` lock on `$LOCK_FILE` (`lock`/`unlock` in [piGarden.sh](piGarden.sh)) serializes valve and crontab operations; `lock` returns 1 after 10s (`LOCK_TIMEOUT`). On failure opening a valve and editing the crontab give up, while **closing goes ahead anyway**: closing is the safety operation and must never be skipped.
+- Raw GPIO relay writes are read back (`drv_gpio_write`), because `gpio write` exits 0 even when the pin does not respond. A valve that did not close keeps its "open" state.
+- The crontab is only ever rewritten after a successful read (`cron_read`): a failed `crontab -l` must not be mistaken for an empty crontab.
 
 ### Comments and identifiers
 

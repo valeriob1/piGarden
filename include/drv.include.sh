@@ -102,8 +102,8 @@ function drv_dispatch {
 	fi
 
 	echo "$(date) $fnc arg:$2" >> "$LOG_OUTPUT_DRV_FILE"
-	$fnc "$2" >> "$LOG_OUTPUT_DRV_FILE" 2>&1
-	return $?
+	# Qualsiasi errore della callback diventa 1: il 2 e' riservato a "nessun driver"
+	$fnc "$2" >> "$LOG_OUTPUT_DRV_FILE" 2>&1 || return 1
 }
 
 #
@@ -123,6 +123,23 @@ function drv_rele_init {
 }
 
 #
+# Scrive un gpio del raspberry e lo rilegge: "gpio write" esce con 0 anche se il piedino non risponde
+#
+# $1	gpio
+# $2	valore
+#
+# return: 1 - il piedino non ha assunto il valore richiesto
+#
+function drv_gpio_write {
+	$GPIO -g write $1 $2
+	local value=`$GPIO -g read $1`
+	if [ "$value" != "$2" ]; then
+		log_write "drv" "error" "gpio $1: written $2 but read '$value'"
+		return 1
+	fi
+}
+
+#
 # Chiude un relè
 #
 # $1	identificativo relè da chiudere
@@ -134,8 +151,8 @@ function drv_rele_close {
 
 	# Nessun driver definito, esegue la chiusura del relè tramite gpio del raspberry
 	if [ "$rc" -eq 2 ]; then
-		$GPIO -g write $idx $RELE_GPIO_CLOSE
-	elif [ "$rc" -eq 1 ]; then
+		drv_gpio_write $idx $RELE_GPIO_CLOSE || return 1
+	elif [ "$rc" -ne 0 ]; then
 		return 1
 	fi
 }
@@ -152,8 +169,8 @@ function drv_rele_open {
 
 	# Nessun driver definito, esegue la chiusura del relè tramite gpio del raspberry
 	if [ "$rc" -eq 2 ]; then
-		$GPIO -g write $idx $RELE_GPIO_OPEN
-	elif [ "$rc" -eq 1 ]; then
+		drv_gpio_write $idx $RELE_GPIO_OPEN || return 1
+	elif [ "$rc" -ne 0 ]; then
 		return 1
 	fi
 }

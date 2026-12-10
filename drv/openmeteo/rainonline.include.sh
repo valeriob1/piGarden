@@ -101,7 +101,7 @@ function drv_openmeteo_rain_online_get {
 			icon_url: $ico
 		}' "$json") || { echo "0"; return; }
 
-	echo "$current_observation" > "$STATUS_DIR/last_weather_online"
+	write_file "$STATUS_DIR/last_weather_online" "$current_observation"
 
 	# Stessa regola degli altri driver meteo
 	if 	[[ "$weather" == *"Rain"* ]] ||

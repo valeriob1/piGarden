@@ -1,0 +1,5 @@
+#!/bin/bash
+# Finto curl: l'invio dei log sparisce, la richiesta meteo risponde con $FAKE/weather.json
+case "$*" in
+	*open-meteo*) cat "$FAKE/weather.json" 2> /dev/null ;;
+esac

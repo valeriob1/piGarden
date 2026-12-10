@@ -56,11 +56,50 @@ function socket_server_command {
 	fi
 
 	local arg1 arg2 arg3 arg4 arg5 arg6 arg7 arg8
-	read line
-	line=$(echo "$line " | $TR -d '\r')
+	# Con un tempo massimo: una connessione muta terrebbe occupato per sempre uno dei posti del server
+	read -r -t 10 line
+	# I caratteri di controllo diventano spazi
+	line=$(printf '%s' "$line" | $TR '\000-\037' ' ')
 	read -r arg1 arg2 arg3 arg4 arg5 arg6 arg7 arg8 <<< "$line"
 
 	log_write "socket_server" "info" "socket connection from: $TCPREMOTEIP - command: $arg1 $arg2 $arg3 $arg4 $arg5 $arg6 $arg7 $arg8"
+
+	# Alias da verificare prima di eseguire: con un alias sconosciuto il comando terminerebbe
+	# senza inviare nessuna risposta
+	local alias=""
+	local sensor=""
+	case "$arg1" in
+		open | close)
+			alias="$arg2"
+			;;
+		del_cron_open_in)
+			alias="$arg2"
+			;;
+		open_in)
+			alias="${arg4:-?}"
+			;;
+		sensor_status_set)
+			sensor="$arg2"
+			;;
+		status)
+			local i
+			for i in $arg2 $arg3 $arg4 $arg5 $arg6 $arg7
+			do
+				if [[ "$i" == get_cron:* ]] || [[ "$i" == get_cron_open_in:* ]]; then
+					alias="${i#*:}"
+					[ "$(alias_exists "$alias")" == "TRUE" ] || break
+				fi
+			done
+			;;
+	esac
+	if [ -n "$alias" ] && [ "$(alias_exists "$alias")" != "TRUE" ]; then
+		json_error 0 "Solenoid alias not found"
+		return
+	fi
+	if [ -n "$sensor" ] && [ "$(sensor_alias_exists "$sensor")" != "TRUE" ]; then
+		json_error 0 "Sensor alias not found"
+		return
+	fi
 
 	case "$arg1" in
         	status)

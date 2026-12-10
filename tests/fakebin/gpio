@@ -1,0 +1,14 @@
+#!/bin/bash
+# Finto gpio: tiene i livelli dei piedini in $FAKE/pins e annota ogni scrittura in $FAKE/gpio.log.
+# $FAKE/gpio.stuck contiene i piedini che ignorano le scritture (come fa il vero gpio, esce comunque con 0).
+shift # -g
+case "$1" in
+	write)
+		echo "write $2 $3" >> "$FAKE/gpio.log"
+		[ -f "$FAKE/gpio.broken" ] && exit 127
+		grep -qx "$2" "$FAKE/gpio.stuck" 2> /dev/null || echo "$3" > "$FAKE/pins/$2"
+		;;
+	read) cat "$FAKE/pins/$2" 2> /dev/null || echo 0 ;;
+	mode) echo "mode $2 $3" >> "$FAKE/gpio.log" ;;
+esac
+exit 0

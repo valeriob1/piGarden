@@ -9,6 +9,21 @@ function regex_escape {
 }
 
 #
+# Copia il crontab dell'utente in TMP_CRON_FILE. Se la lettura fallisce ritorna 1: proseguire
+# vorrebbe dire riscrivere il crontab a partire da un file vuoto, perdendo tutte le programmazioni
+#
+function cron_read {
+	local err
+	err=$(LC_ALL=C $CRONTAB -l 2>&1 > "$TMP_CRON_FILE") && return 0
+	# L'utente non ha ancora un crontab: non e' un errore
+	[[ "$err" == *"no crontab for"* ]] && return 0
+	rm -f "$TMP_CRON_FILE"
+	echo "Failed to read crontab" >&2
+	log_write "cron" "error" "Failed to read crontab: $err"
+	return 1
+}
+
+#
 # Elimina una tipoliga di schedulazione dal crontab dell'utente
 # $1	tipologia del crontab
 # $2	argomento della tipologia
@@ -26,9 +41,9 @@ function cron_del {
 
 	local CRON_ARG_RE=`regex_escape "$CRON_ARG"`
 
-	lock
+	lock || return 1
 
-	$CRONTAB -l > "$TMP_CRON_FILE"
+	cron_read || { unlock; return 1; }
 	local START=`$GREP -n "^# START cron $CRON_TYPE $CRON_ARG_RE$" "$TMP_CRON_FILE"| $CUT -d : -f 1`
 	local END=`$GREP -n "^# END cron $CRON_TYPE $CRON_ARG_RE$" "$TMP_CRON_FILE"| $CUT -d : -f 1`
 	local re='^[0-9]+$'
@@ -64,9 +79,13 @@ function cron_del {
 	trigger_event "cron_del_before" "$1" "$2"
 	# 'cat -s' comprime solo le righe vuote consecutive lasciate dalla cancellazione del blocco,
 	# senza toccare eventuali righe duplicate (non vuote) altrove nel crontab
-	$SED "$START,${END}d" "$TMP_CRON_FILE" | cat -s | $CRONTAB -
+	# Un file alla volta e non una pipe: se un passaggio fallisce il crontab non viene toccato
+	local TMP_CRON_FILE2="$TMP_CRON_FILE-2"
+	$SED "$START,${END}d" "$TMP_CRON_FILE" > "$TMP_CRON_FILE2" &&
+		cat -s "$TMP_CRON_FILE2" > "$TMP_CRON_FILE" &&
+		$CRONTAB "$TMP_CRON_FILE"
 	local rc=$?
-	rm -f "$TMP_CRON_FILE"
+	rm -f "$TMP_CRON_FILE" "$TMP_CRON_FILE2"
 	unlock
 	if [ "$rc" -ne 0 ]; then
 		echo "Failed to write crontab" >&2
@@ -111,9 +130,9 @@ function cron_add {
 
 	local CRON_ARG_RE=`regex_escape "$CRON_ARG"`
 
-	lock
+	lock || return 1
 
-	$CRONTAB -l > "$TMP_CRON_FILE"
+	cron_read || { unlock; return 1; }
 	local START=`$GREP -n "^# START cron $CRON_TYPE $CRON_ARG_RE$" "$TMP_CRON_FILE"| $CUT -d : -f 1`
 	local END=`$GREP -n "^# END cron $CRON_TYPE $CRON_ARG_RE$" "$TMP_CRON_FILE"| $CUT -d : -f 1`
 	local re='^[0-9]+$'
@@ -251,8 +270,12 @@ function cron_add {
 	echo "# END cron $CRON_TYPE $CRON_ARG" >> "$TMP_CRON_FILE2"
 
 	trigger_event "cron_add_before" "$CRON_TYPE" "$CRON_ARG" "$CRON_DISABLED$CRON_M $CRON_H $CRON_DOM $CRON_MON $CRON_DOW $CRON_COMMAND"
-	$CRONTAB "$TMP_CRON_FILE2"
-	local rc=$?
+	local rc=1
+	# Se manca l'ultima riga il file non e' stato scritto per intero (es. memoria piena)
+	if [ "$(tail -n 1 "$TMP_CRON_FILE2")" == "# END cron $CRON_TYPE $CRON_ARG" ]; then
+		$CRONTAB "$TMP_CRON_FILE2"
+		rc=$?
+	fi
 	rm -f "$TMP_CRON_FILE" "$TMP_CRON_FILE2"
 	unlock
 	if [ "$rc" -ne 0 ]; then
@@ -282,7 +305,7 @@ function cron_get {
 
 	local CRON_ARG_RE=`regex_escape "$CRON_ARG"`
 
-	$CRONTAB -l > "$TMP_CRON_FILE"
+	cron_read || return 1
 	local START=`$GREP -n "^# START cron $CRON_TYPE $CRON_ARG_RE$" "$TMP_CRON_FILE"| $CUT -d : -f 1`
 	local END=`$GREP -n "^# END cron $CRON_TYPE $CRON_ARG_RE$" "$TMP_CRON_FILE"| $CUT -d : -f 1`
 	local re='^[0-9]+$'
@@ -427,6 +450,23 @@ function require_alias_exists {
 }
 
 #
+# Verifica i campi orari di una schedulazione, che arrivano anche dalla rete e finiscono nel crontab:
+# senza controllo si potrebbe far eseguire un comando qualsiasi
+# $1 .. $5	minuto, ora, giorno del mese, mese, giorno della settimana
+#
+function require_cron_fields {
+	local field
+	for field in "$1" "$2" "$3" "$4" "$5"
+	do
+		if ! [[ "$field" =~ ^[0-9A-Za-z*/,-]+$ ]]; then
+			log_write "cron" "error" "Wrong cron time field: $field"
+			echo "Wrong cron time field: $field" >&2
+			return 1
+		fi
+	done
+}
+
+#
 # Aggiunge una schedulazione cron per aprire una elettrovalvola
 # $1	alias elettrovalvola
 # $2	minuto cron
@@ -439,6 +479,7 @@ function require_alias_exists {
 function add_cron_open {
 
 	require_alias_exists "$1" || return 1
+	require_cron_fields "$2" "$3" "$4" "$5" "$6" || return 1
 
 	cron_add "open" "$2" "$3" "$4" "$5" "$6" "$1" "$7"
 
@@ -506,6 +547,7 @@ function get_cron_close {
 function add_cron_close {
 
 	require_alias_exists "$1" || return 1
+	require_cron_fields "$2" "$3" "$4" "$5" "$6" || return 1
 
 	cron_add "close" "$2" "$3" "$4" "$5" "$6" "$1" "$7"
 
@@ -529,71 +571,27 @@ function del_cron_close {
 #
 function cron_set_all_open_close_enabled {
 
-	local disabled_flag="$1"
-	local a=""
-	local al=""
-	local cron=""
-	local failed=0
-	local IFS=$'\n'	# make newlines the only separator for splitting "$crons" below
+	# Righe fra i marcatori START e END delle sole schedulazioni open e close (non open_in)
+	local block='/^# START cron \(open\|close\) /,/^# END cron \(open\|close\) /'
+	local edit='/^# \(START\|END\) cron /!s/^#*//'
+	if [ "$1" == "disabled" ]; then
+		edit='/^#/!s/^./#&/'
+	fi
 
-	#
-	# Schedulazioni di apertura
-	#
-        for i in $(seq $EV_TOTAL)
-        do
-                a=EV"$i"_ALIAS
-                al=${!a}
-                local crons=`get_cron_open $al`
-		if [[ ! -z "$crons" ]]; then
-			del_cron_open $al || failed=1
-			for cron in $crons
-			do
-				local CRON_M=`echo $cron | $CUT -d' ' -f1,1`
-				local CRON_H=`echo $cron | $CUT -d' ' -f2,2`
-				local CRON_DOM=`echo $cron | $CUT -d' ' -f3,3`
-				local CRON_MON=`echo $cron | $CUT -d' ' -f4,4`
-				local CRON_DOW=`echo $cron | $CUT -d' ' -f5,5`
+	# Un solo passaggio su tutto il crontab: togliere e rimettere le schedulazioni una a una
+	# le farebbe perdere se il lavoro si interrompe a meta'
+	local TMP_CRON_FILE2="$TMP_CRON_FILE-2"
+	lock || return 1
+	cron_read || { unlock; return 1; }
+	$SED "$block{$edit}" "$TMP_CRON_FILE" > "$TMP_CRON_FILE2" && $CRONTAB "$TMP_CRON_FILE2"
+	local rc=$?
+	rm -f "$TMP_CRON_FILE" "$TMP_CRON_FILE2"
+	unlock
+	if [ "$rc" -ne 0 ]; then
+		log_write "cron" "error" "Failed to write crontab"
+		return 1
+	fi
 
-				if [[ ${CRON_M:0:1} == "#" ]]; then
-					CRON_M=${CRON_M:1:${#CRON_M}}
-				fi
-
-				add_cron_open $al "$CRON_M" "$CRON_H" "$CRON_DOM" "$CRON_MON" "$CRON_DOW" "$disabled_flag" || failed=1
-			done
-		fi
-
-        done
-
-
-	#
-	# Schedulazioni di chiusura
-	#
-        for i in $(seq $EV_TOTAL)
-        do
-                a=EV"$i"_ALIAS
-                al=${!a}
-                local crons=`get_cron_close $al`
-		if [[ ! -z "$crons" ]]; then
-			del_cron_close $al || failed=1
-			for cron in $crons
-			do
-				local CRON_M=`echo $cron | $CUT -d' ' -f1,1`
-				local CRON_H=`echo $cron | $CUT -d' ' -f2,2`
-				local CRON_DOM=`echo $cron | $CUT -d' ' -f3,3`
-				local CRON_MON=`echo $cron | $CUT -d' ' -f4,4`
-				local CRON_DOW=`echo $cron | $CUT -d' ' -f5,5`
-
-				if [[ ${CRON_M:0:1} == "#" ]]; then
-					CRON_M=${CRON_M:1:${#CRON_M}}
-				fi
-
-				add_cron_close $al "$CRON_M" "$CRON_H" "$CRON_DOM" "$CRON_MON" "$CRON_DOW" "$disabled_flag" || failed=1
-			done
-		fi
-
-        done
-
-	return $failed
 }
 
 #
