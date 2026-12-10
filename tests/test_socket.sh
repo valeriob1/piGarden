@@ -13,6 +13,15 @@ function test_socket_apre_e_chiude {
 	is_json "$(sock close Retro_SX)"; is_closed 10 1
 }
 function test_socket_open_in { is_json "$(sock open_in 0 5 Retro_SX)"; is_open 10 1; }
+function test_socket_open_in_force { sock open_in 5 5 Retro_SX force > /dev/null; has "$(cat "$FAKE/crontab")" "open Retro_SX force$"; }
+function test_socket_open_in_force_non_inietta_comandi {
+	# "force" finisce nel crontab: qualunque altro testo verrebbe eseguito da cron
+	local f; for f in ';touch${IFS}/tmp/x' 'force;id' '$(id)' 'forse'; do
+		is_json "$(sock open_in 5 5 Retro_SX "$f")"
+		is_json "$(sock open_in 0 5 Retro_SX "$f")"
+	done
+	hasnt "$(cat "$FAKE/crontab" 2> /dev/null)" "Retro_SX"; is_closed 10 1
+}
 function test_socket_alias_inesistente_risponde {
 	local c j; for c in 'open Boh' 'close Boh' 'open_in 0 5 Boh' 'del_cron_open_in Boh' 'sensor_status_set Boh moisture 5' 'status get_cron:Boh' 'open_in 0 5'; do
 		j=$(sock "$c"); is_json "$j"; has "$j" '"error":\{"code"'

@@ -209,6 +209,14 @@ function ev_open_in {
 		return 1
 	fi
 
+	# Finisce nel crontab, dove verrebbe eseguito dalla shell: si accetta solo "force" o niente
+	if [ -n "$force" ] && [ "$force" != "force" ]; then
+		echo -e "Wrong value for force"
+		message_write "warning" "Wrong value for force"
+		mqtt_status
+		return 1
+	fi
+
 	ev_alias2number "$alias" > /dev/null 2>&1
 
 	trigger_event "ev_open_in_before" "$3" "$4" "$1" "$2"
