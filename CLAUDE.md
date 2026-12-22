@@ -6,6 +6,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 piGarden is a Bash script suite that manages an irrigation system built on a Raspberry Pi: it drives solenoid valves (electrovalvole) via GPIO or pluggable drivers, reads rain/soil sensors, checks online weather, schedules watering via cron, and exposes a TCP socket API and MQTT status feed for a companion web UI (piGardenWeb). There is no build step or package manager — it's run directly as a shell script, normally on a Raspberry Pi.
 
+## Related repository and production
+
+The web panel is a separate repository, [piGardenWeb](https://github.com/valeriob1/piGardenWeb), normally cloned in `../piGardenWeb` with its own `CLAUDE.md`. It sends commands to the socket server ([include/socket.include.sh](include/socket.include.sh)) and receives log lines on `/api/log`: a change to a socket command or to the status JSON must be checked on both sides.
+
+The production Pi drives real valves and is only reachable over a weak WiFi link. Never reboot it or touch its network remotely without the user's explicit approval: it may not come back until someone is on site. This repository is public: details of the installation stay in the assistant's memory (`project-pigarden`), not here.
+
 ## Running it
 
 ```bash
