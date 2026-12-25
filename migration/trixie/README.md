@@ -168,6 +168,15 @@ Il collaudo ha trovato due difetti poi corretti: il timer cercava la chiavetta p
 MAC, ma da scollegato NetworkManager usa un MAC casuale (ora riconosce anche il
 `permaddr`); la cartella `journald.conf.d` puo' non esistere.
 
+**25 dicembre 2026: da 5 minuti a 1 minuto** (`AccuracySec=5s`, giornale solo dei tentativi). Stesso
+banco (Debian 13, `mac80211_hwsim`), secondi dal ritorno dell'AP al collegamento:
+
+| Prova | 5 minuti | 1 minuto |
+|---|---|---|
+| guasti simulati | 228, 235 | 66, 51, 4, 45, 59 |
+| AP spento 150 s | non provato | 5 |
+| installazione a connessione attiva | - | 750/750 ping, nessuna riassociazione |
+
 Rimedio (appena il Pi torna in rete):
 
 ```bash
@@ -175,7 +184,7 @@ scp migration/trixie/wifi-resilience.sh pi@192.168.20.9:migration/
 ssh pi@192.168.20.9 'bash ~/migration/wifi-resilience.sh'
 ```
 
-Timer che ogni 5 minuti riattiva la chiavetta **solo se e' scollegata**, e giornale
+Timer che ogni minuto riattiva la chiavetta **solo se e' scollegata**, e giornale
 di sistema persistente (50 MB). La causa di fondo resta il segnale.
 
 ### Se il Pi non torna in rete: scheda gia' corretta (piano B)

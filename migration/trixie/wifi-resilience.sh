@@ -16,7 +16,7 @@
 #     arriva lo stesso, sia a connessione attiva sia in fase di attivazione;
 #   - questo timer: ricollega entro un ciclo dal ritorno dell'AP.
 #
-#   1. ogni 5 minuti, SOLO se la chiavetta e' scollegata (non se collegata o in
+#   1. ogni minuto (5 minuti fino al 12/2026), SOLO se la chiavetta e' scollegata (non se collegata o in
 #      connessione), "nmcli device connect". Non e' il watchdog di agosto:
 #      quello forzava riconnessioni a link ancora associato.
 #   2. giornale di sistema persistente (50 MB) per capire la prossima volta.
@@ -27,7 +27,7 @@ set -euo pipefail
 
 DONGLE_MAC="24:ec:99:a6:4c:d7"
 
-echo "== 1/2 rete di sicurezza ogni 5 minuti"
+echo "== 1/2 rete di sicurezza ogni minuto"
 # Da scollegato NetworkManager usa un MAC casuale per cercare le reti: la
 # chiavetta si riconosce anche dal MAC permanente ("permaddr" in ip link).
 sed "s/__DONGLE_MAC__/$DONGLE_MAC/g" <<'EOF' | sudo tee /usr/local/sbin/pigarden-wifi-kick >/dev/null
@@ -56,20 +56,26 @@ After=NetworkManager.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/pigarden-wifi-kick
+# Un giro al minuto: nel giornale solo i messaggi dello script, non avvio e fine.
+SyslogLevel=notice
+LogLevelMax=notice
 EOF
 sudo tee /etc/systemd/system/pigarden-wifi-kick.timer >/dev/null <<'EOF'
 [Unit]
-Description=piGarden: controllo WiFi ogni 5 minuti
+Description=piGarden: controllo WiFi ogni minuto
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=5min
+OnBootSec=2min
+OnUnitActiveSec=1min
+# Senza, systemd puo' ritardare ogni giro fino a un altro minuto.
+AccuracySec=5s
 
 [Install]
 WantedBy=timers.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now pigarden-wifi-kick.timer
+sudo systemctl enable pigarden-wifi-kick.timer
+sudo systemctl restart pigarden-wifi-kick.timer
 echo "   ok: $(systemctl is-active pigarden-wifi-kick.timer); $(systemctl list-timers pigarden-wifi-kick.timer --no-legend | awk '{print "prossimo controllo fra", $(NF-4), $(NF-3)}')"
 
 echo "== 2/2 giornale di sistema sulla scheda (50 MB)"
