@@ -106,6 +106,7 @@ function cron_del {
 # $6	giorno della settimana
 # $7	argomento della tipologia
 # $8	secondo argomento della tipologia
+# $9	solo per open_in: orario esatto dell'avvio (epoch)
 #
 function cron_add {
 
@@ -227,11 +228,14 @@ function cron_add {
 			;;
 
 		open_in)
-			CRON_COMMAND="$PATH_SCRIPT open $CRON_ARG $CRON_ARG2"
+			CRON_COMMAND="PIGARDEN_OPEN_AT=$9 $PATH_SCRIPT open $CRON_ARG $CRON_ARG2"
+			PREVIOUS_CONTENT=""
 			;;
 
 		open_in_stop)
 			CRON_COMMAND="$PATH_SCRIPT close $CRON_ARG"
+			# Sostituisce la precedente in una sola scrittura: a valvola aperta non deve mai mancare
+			PREVIOUS_CONTENT=""
 			;;
 
 		close)
@@ -263,7 +267,7 @@ function cron_add {
 		echo "" >> "$TMP_CRON_FILE2"
 	fi
 	echo "# START cron $CRON_TYPE $CRON_ARG" >> "$TMP_CRON_FILE2"
-	if [ "$NEW_CRON" -eq "0" ]; then
+	if [ -n "$PREVIOUS_CONTENT" ]; then
 		echo "$PREVIOUS_CONTENT" >> "$TMP_CRON_FILE2"
 	fi
 	echo "$CRON_DISABLED$CRON_M $CRON_H $CRON_DOM $CRON_MON $CRON_DOW $CRON_COMMAND" >> "$TMP_CRON_FILE2"
@@ -517,8 +521,9 @@ function del_cron_open_in {
 
 	require_alias_exists "$1" || return 1
 
-	cron_del "open_in" "$1"
-	cron_del "open_in_stop" "$1"
+	cron_del "open_in" "$1" || return 1
+	# A valvola aperta la chiusura programmata resta
+	open_in_clean "$1"
 
 }
 
@@ -569,13 +574,17 @@ function del_cron_close {
 # Disabilita o riattiva tutte le schedulazioni di apertura e chiusura elettrovalvole
 # $1	"disabled" per disabilitare le schedulazioni, stringa vuota per riattivarle
 #
+# Le righe disabilitate qui portano in fondo un segno: si riattivano solo quelle, non le schedulazioni
+# che l'utente aveva disabilitato una per una. In fondo e non all'inizio perche' piGardenWeb legge i primi campi
+#
 function cron_set_all_open_close_enabled {
 
 	# Righe fra i marcatori START e END delle sole schedulazioni open e close (non open_in)
 	local block='/^# START cron \(open\|close\) /,/^# END cron \(open\|close\) /'
-	local edit='/^# \(START\|END\) cron /!s/^#*//'
+	local mark=' # suspended'
+	local edit="s/^#\(.*\)$mark\$/\1/"
 	if [ "$1" == "disabled" ]; then
-		edit='/^#/!s/^./#&/'
+		edit="/^#/!s/^..*/#&$mark/"
 	fi
 
 	# Un solo passaggio su tutto il crontab: togliere e rimettere le schedulazioni una a una

@@ -79,11 +79,16 @@ if [ -r "$CONFIG_ETC" ]; then
 fi
 
 # --- 2. Crontab (le schedulazioni di irrigazione) ---
-if crontab -l > "$STAGE/crontab.txt" 2>/dev/null; then
+INCOMPLETE=0
+if cron_err=$(LC_ALL=C crontab -l 2>&1 > "$STAGE/crontab.txt"); then
     log "salvato crontab ($(grep -c . "$STAGE/crontab.txt") righe)"
-else
+elif [[ "$cron_err" == *"no crontab for"* ]]; then
     log "AVVISO: nessun crontab per l'utente $(id -un)"
     rm -f "$STAGE/crontab.txt"
+else
+    log "ERRORE: crontab non leggibile, il backup non lo conterrà: $cron_err"
+    rm -f "$STAGE/crontab.txt"
+    INCOMPLETE=1
 fi
 
 # --- 3. Stato runtime ---
@@ -125,11 +130,13 @@ if [ -n "$BACKUP_REMOTE" ]; then
 fi
 
 # --- 7. Rotazione ---
-if [ "$BACKUP_KEEP" -gt 0 ] 2>/dev/null; then
+# Un backup incompleto non deve far cancellare quelli buoni
+if [ "$INCOMPLETE" -eq 0 ] && [ "$BACKUP_KEEP" -gt 0 ] 2>/dev/null; then
     # shellcheck disable=SC2012
     ls -1t "$BACKUP_DIR"/pigarden-*.tar.gz 2>/dev/null | tail -n +$((BACKUP_KEEP + 1)) | while read -r old; do
         rm -f "$old" && log "rimosso vecchio backup $(basename "$old")"
     done
 fi
 
+[ "$INCOMPLETE" -eq 0 ] || die "backup incompleto: mancano le schedulazioni"
 log "backup completato"

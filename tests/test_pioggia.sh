@@ -70,3 +70,11 @@ function test_reset_pioggia {
 	raining; pg reset_last_rain_online_timestamp > /dev/null 2>&1
 	[ ! -e "$FAKE/state/last_rain_online" ] && [ -e "$FAKE/fatto" ] || { echo "    evento _after mancante"; BAD=1; }
 }
+# Il valore finisce nel json di stato
+function test_sensore_solo_numeri {
+	conf SENSOR_TOTAL=1; conf SENSOR1_ALIAS=Prato
+	local v; for v in 33 21.5 -4; do sock sensor_status_set Prato moisture "$v" > /dev/null; eq "$(pg sensor_status Prato moisture)" "$v"; done
+	for v in '5"x' '\' '5,"a":1' 'abc'; do
+		is_json "$(sock sensor_status_set Prato moisture "$v")"; is_json "$(sock status)"; eq "$(pg sensor_status Prato moisture)" -4
+	done
+}

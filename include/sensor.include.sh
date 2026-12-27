@@ -111,6 +111,12 @@ function sensor_status_set {
 		log_write "sensor" "error" "Wrong sensor state type: $2"
 		return 1
 	fi
+	# Il valore finisce nel json di stato: solo numeri, o niente per azzerare la lettura
+	if ! [[ "$3" =~ ^(-?[0-9]+([.][0-9]+)?)?$ ]]; then
+		log_write "sensor" "error" "Wrong sensor value: $3"
+		message_write "warning" "Wrong sensor value"
+		return 1
+	fi
 	sensor_alias2number $1
 	local i=$?
 	sensor_set_state $i $2 $3

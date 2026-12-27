@@ -130,12 +130,22 @@ function socket_server_command {
 			;;
 
 		close_all)
+			local scheduling_failed=0
 			if [ "$arg2" == "disable_scheduling" ]; then
-				cron_disable_all_open_close &> /dev/null
+				cron_disable_all_open_close &> /dev/null || scheduling_failed=1
 			fi
 			close_all &> /dev/null
-			if [ $? -ne 0 ]; then
-				message_write "warning" "Some solenoids failed to close"
+			local close_failed=$?
+			# Toglie il messaggio delle singole chiusure, che accompagnerebbe un eventuale avviso
+			message_write "success" ""
+			if [ "$close_failed" -ne 0 ]; then
+				if [ "$scheduling_failed" -ne 0 ]; then
+					message_write "warning" "Some solenoids failed to close and schedules are still ACTIVE"
+				else
+					message_write "warning" "Some solenoids failed to close"
+				fi
+			elif [ "$scheduling_failed" -ne 0 ]; then
+				message_write "warning" "All solenoid closed, but schedules are still ACTIVE"
 			else
 				message_write "success" "All solenoid closed"
 			fi
@@ -206,7 +216,12 @@ function socket_server_command {
 				json_error 0 "Cron del failed"
 				log_write "socket_server" "error" "Cron del failed: $vret"
 			else
-				message_write "success" "Scheduled start successfully deleted"
+				ev_status "$arg2" > /dev/null
+				if [ $? -gt 0 ]; then
+					message_write "warning" "Solenoid is open: its scheduled closing is kept"
+				else
+					message_write "success" "Scheduled start successfully deleted"
+				fi
 				json_status "get_cron_open_in:$arg2"
 			fi
 

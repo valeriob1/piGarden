@@ -57,3 +57,19 @@ function test_cron_rifiuta_campi_pericolosi {
 }
 function test_cron_accetta_nomi { pg add_cron_open Retro_SX '*/5' '1,2-4' '*' jan mon > /dev/null 2>&1; eq $? 0; }
 function test_cron_alias_inesistente { pg add_cron_open Boh 1 2 3 4 5 > /dev/null 2>&1; eq $? 1; }
+
+# "Riattiva tutto" non deve riaccendere quello che l'utente aveva spento a mano
+function test_cron_riattiva_solo_quelle_sospese {
+	base; pg add_cron_open Davanti 15 5 '*' '*' '*' disabled > /dev/null 2>&1
+	local prima; prima=$(cat "$FAKE/crontab")
+	sock close_all disable_scheduling > /dev/null; sock close_all disable_scheduling > /dev/null
+	eq "$(grep -c '^[0-9].* \(open\|close\) ' "$FAKE/crontab")" 0 "tutte sospese"
+	is_json "$(sock status get_cron)"
+	sock cron_enable_all_open_close > /dev/null; eq "$(cat "$FAKE/crontab")" "$prima"
+	sock cron_enable_all_open_close > /dev/null; eq "$(cat "$FAKE/crontab")" "$prima" "seconda riattivazione"
+}
+function test_cron_disattivazione_fallita_avvisa {
+	base; pg open Davanti > /dev/null 2>&1; touch "$FAKE/crontab.readonly"
+	local j; j=$(sock close_all disable_scheduling); is_json "$j"; is_closed 25 3
+	eq "$(jq -r .success <<< "$j")" ""; has "$(jq -r .warning <<< "$j")" "schedules are still ACTIVE"
+}

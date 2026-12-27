@@ -34,15 +34,18 @@ function initialize {
 	do
 		local g=EV"$i"_GPIO
 		drv_rele_init "${!g}"
-		ev_set_state $i 0
+		# Aperta finche' ev_close non ne conferma la chiusura: se il rele' non risponde, close_all e il
+		# limite di apertura devono poterci riprovare
+		ev_set_state $i 1
 	done
 
 	# Chiude tutte le elettrovalvole
+	local failed=0
 	for i in $(seq $EV_TOTAL)
 	do
 		local a=EV"$i"_ALIAS
 		local al=${!a}
-		ev_close $al
+		ev_close $al || failed=1
 	done
 
 	# Inizializza il sensore di rilevamento pioggia
@@ -56,6 +59,8 @@ function initialize {
 	trigger_event "init_after" ""
 	log_write "general" "info" "End initialize"
 
+	return $failed
+
 }
 
 #
@@ -64,6 +69,9 @@ function initialize {
 # $2 se specificata la string "force" apre l'elettrovalvola anche se c'é pioggia
 #
 function ev_open {
+
+	# Un'apertura rifiutata (pioggia, umidita', evento) esce con 0: chi deve distinguerla guarda qui
+	EV_OPENED=0
 
 	cron_del open_in $1 > /dev/null 2>&1
 
@@ -140,26 +148,47 @@ function ev_open {
 		return 1
 	fi
 
+	# Lo stato si scrive prima di aprire: se non e' scrivibile (memoria piena o in sola lettura) la valvola
+	# risulterebbe chiusa, e ne' close_all ne' il limite di apertura la chiuderebbero
+	ev_get_state $EVNUM
+	local previous_state=$?
+	local opened=`$STAT -c %Y "$STATUS_DIR/ev$EVNUM" 2> /dev/null`
+	if [ "$previous_state" -eq 0 ] || [ -z "$opened" ]; then
+		ev_set_state $EVNUM $state
+	elif [ "$state" -ne "$previous_state" ]; then
+		# Gia' aperta: resta valida l'ora della prima apertura, da cui si conta EV_MAX_OPEN_MINUTES
+		ev_set_state $EVNUM $state && touch -d "@$opened" "$STATUS_DIR/ev$EVNUM"
+	fi
+	if [ $? -ne 0 ]; then
+		unlock
+		log_write "irrigate" "error" "Solenoid '$1' not open: unable to write its state"
+		message_write "warning" "Solenoid not open: unable to write its state"
+		return 1
+	fi
+
 	# Gestisce l'apertura dell'elettrovalvola in base alla tipologia (monostabile / bistabile) 
 	local rc=0
+	local monostable=1
 	if [ "$EV_MONOSTABLE" == "1" ] || [ "$EV_IS_REMOTE" == "1" ] || [ "$EV_IS_MONOSTABLE" == "1" ]; then
 		drv_rele_close "$g" || rc=1
 	else
+		monostable=0
 		supply_positive
 		drv_rele_close "$g" || rc=1
 		sleep 1
 		drv_rele_open "$g" || rc=1
 	fi
 	if [ "$rc" -ne 0 ]; then
-		# Apertura a meta': prova a riportare il rele' a riposo, per non lasciare acqua aperta
-		drv_rele_open "$g"
+		# Apertura a meta': prova a riportare il rele' a riposo, per non lasciare acqua aperta. Una monostabile
+		# col rele' a riposo e' chiusa; negli altri casi lo stato resta "aperta", cosi' qualcuno riprova a chiudere
+		drv_rele_open "$g" && [ "$monostable" -eq 1 ] && ev_set_state $EVNUM 0
 		unlock
 		log_write "irrigate" "error" "Solenoid '$1' not open: relay not responding"
 		message_write "warning" "Solenoid not open: relay not responding"
 		return 1
 	fi
 
-	ev_set_state $EVNUM $state
+	EV_OPENED=1
 
 	log_write "irrigate" "info" "Solenoid '$1' open"
 	message_write "success" "Solenoid open"
@@ -218,6 +247,14 @@ function ev_open_in {
 	fi
 
 	ev_alias2number "$alias" > /dev/null 2>&1
+	ev_get_state $?
+	# La chiusura programmata e' una sola: un avvio futuro prenderebbe quella dell'apertura in corso
+	if [ $? -gt 0 ] && [ "$((10#$minute_start))" -gt 0 ]; then
+		log_write "irrigate" "warning" "Solenoid '$alias' not scheduled: it is already open"
+		message_write "warning" "Delayed start not scheduled: solenoid is open"
+		mqtt_status
+		return 1
+	fi
 
 	trigger_event "ev_open_in_before" "$3" "$4" "$1" "$2"
 	if [ $? -ne 0 ]; then
@@ -230,14 +267,20 @@ function ev_open_in {
 	# 10#: senza, "08" e "09" sarebbero numeri ottali non validi
 	minute_start=$((10#$minute_start + 1))
 	minute_stop=$(($minute_start + 10#$minute_stop))
-	local cron_start=`date -d "today + $minute_start minutes" +"%M %H %d %m %u"`
+	local now=`date +%s`
+	local start_epoch=$((now + minute_start * 60))
+	local cron_start=`date -d "@$start_epoch" +"%M %H %d %m %u"`
 
-	cron_del open_in $alias > /dev/null 2>&1
-	cron_del open_in_stop $alias > /dev/null 2>&1
+	# Se il vecchio avvio non si puo' togliere ci si ferma: resta con la sua chiusura
+	if ! cron_del open_in $alias > /dev/null 2>&1; then
+		message_write "warning" "Unable to schedule the opening"
+		mqtt_status
+		return 1
+	fi
 
 	# Prima si programma la chiusura e solo dopo si apre: se il crontab non e' scrivibile
 	# la valvola non deve restare aperta senza che nessuno la chiuda
-	local cron_stop=`date -d "today + $minute_stop minutes" +"%M %H %d %m %u"`
+	local cron_stop=`date -d "@$((now + minute_stop * 60))" +"%M %H %d %m %u"`
 	if ! cron_add open_in_stop $cron_stop "$alias"; then
 		message_write "warning" "Solenoid not open: unable to schedule the closing"
 		mqtt_status
@@ -246,8 +289,14 @@ function ev_open_in {
 
 	if [ "$minute_start" -eq "1" ]; then
 		ev_open $alias $force || return 1
+		if [ "$EV_OPENED" -ne 1 ]; then
+			# Rifiutata: l'avviso l'ha gia' dato ev_open, la chiusura programmata non serve
+			open_in_clean "$alias"
+			return 0
+		fi
 		cron_start="- - - - -"
-	elif ! cron_add open_in $cron_start "$alias" "$force"; then
+	elif ! cron_add open_in $cron_start "$alias" "$force" "$start_epoch"; then
+		open_in_clean "$alias"
 		message_write "warning" "Unable to schedule the opening"
 		mqtt_status
 		return 1
@@ -259,6 +308,53 @@ function ev_open_in {
 
 }
 
+#
+# Toglie dal crontab la chiusura programmata da open_in, quando non serve piu'. Finche' c'e' un avvio
+# ritardato da eseguire restano tutti e due: l'avvio senza la sua chiusura lascerebbe la valvola aperta
+# $1 alias elettrovalvola
+#
+function open_in_clean {
+	local entry
+	entry=$(cron_get open_in "$1" 2> /dev/null) || return 1
+	if [ -n "$entry" ]; then
+		[[ "$entry" =~ PIGARDEN_OPEN_AT=([0-9]+) ]] || return 0
+		[ `date +%s` -gt $((BASH_REMATCH[1] + OPEN_IN_TOLERANCE)) ] || return 0
+		# Orario passato senza partire (es. centralina spenta): non deve partire un altro giorno
+		cron_del open_in "$1" > /dev/null 2>&1 || return 1
+	fi
+
+	ev_alias2number "$1"
+	ev_get_state $?
+	[ $? -eq 0 ] || return 0
+	cron_del open_in_stop "$1" > /dev/null 2>&1
+}
+
+#
+# Verifica se un avvio ritardato, lanciato dal cron, va eseguito. Le sue righe indicano giorno del mese e
+# giorno della settimana, che per cron sono alternativi: una riga rimasta scatterebbe anche in altri giorni.
+# L'orario esatto arriva in PIGARDEN_OPEN_AT; senza, non e' un avvio ritardato e non c'e' nulla da verificare
+# $1 alias elettrovalvola
+#
+function open_in_on_time {
+	local open_at=$PIGARDEN_OPEN_AT
+	# Vale solo per questa apertura, non per i comandi lanciati dagli script degli eventi
+	unset PIGARDEN_OPEN_AT
+	[[ "$open_at" =~ ^[0-9]+$ ]] || return 0
+
+	local late=$((`date +%s` - open_at))
+	if [ "$late" -gt "$OPEN_IN_TOLERANCE" ] || [ "$late" -lt -120 ]; then
+		log_write "irrigate" "warning" "Solenoid '$1' not open: delayed start out of its time"
+		open_in_clean "$1"
+		return 1
+	fi
+
+	local stop
+	if stop=$(cron_get open_in_stop "$1" 2> /dev/null) && [ -z "$stop" ]; then
+		log_write "irrigate" "error" "Solenoid '$1' not open: delayed start without its closing"
+		cron_del open_in "$1" > /dev/null 2>&1
+		return 1
+	fi
+}
 
 #
 # Commuta un elettrovalvola nello stato chiuso
@@ -314,7 +410,9 @@ function ev_close {
 
 	unlock
 
-	cron_del open_in_stop $1 > /dev/null 2>&1
+	# La valvola e' chiusa: un crontab non scrivibile non e' un errore di chiusura
+	open_in_clean "$1"
+	return 0
 }
 
 #
@@ -490,7 +588,9 @@ function ev_set_state {
 # $2 contenuto
 #
 function write_file {
-	echo "$2" > "$1.tmp$BASHPID" && $MV -f "$1.tmp$BASHPID" "$1"
+	echo "$2" > "$1.tmp$BASHPID" && $MV -f "$1.tmp$BASHPID" "$1" && return 0
+	rm -f "$1.tmp$BASHPID" 2> /dev/null
+	return 1
 }
 
 #
@@ -1002,12 +1102,22 @@ function send_identifier {
 }
 
 #
+# Chiude tutte le elettrovalvole prima di spegnere o riavviare: dopo, nessun cron potrebbe piu' farlo.
+# In una subshell: qualunque cosa succeda lo spegnimento deve proseguire
+#
+function close_all_before_halt {
+	(close_all force) &> /dev/null && return 0
+	log_write "irrigate" "error" "System is going down but some solenoids are NOT closed"
+}
+
+#
 # Spenge il sistema 
 #
 function exec_poweroff {
 	trigger_event "exec_poweroff_before" 
 	local PATH_SCRIPT=`$READLINK -f "$DIR_SCRIPT/scripts/poweroff.sh"`
         sleep 15
+	close_all_before_halt
 	. $PATH_SCRIPT
 	trigger_event "exec_poweroff_after" 
 }
@@ -1019,6 +1129,7 @@ function exec_reboot {
 	trigger_event "exec_reboot_before" 
 	local PATH_SCRIPT=`$READLINK -f "$DIR_SCRIPT/scripts/reboot.sh"`
         sleep 15
+	close_all_before_halt
 	. $PATH_SCRIPT
 	trigger_event "exec_reboot_after" 
 }
@@ -1187,6 +1298,9 @@ SENSOR_STATE_TYPE="moisture temperature fertility illuminance"
 
 PARENT_PID=0
 
+# Ritardo massimo, in secondi, con cui un avvio ritardato (open_in) puo' ancora partire
+OPEN_IN_TOLERANCE=300
+
 if [ -z $SENSOR_TOTAL ]; then
 	SENSOR_TOTAL=0
 fi
@@ -1225,7 +1339,7 @@ case "$1" in
 			echo -e "Alias solenoid not specified"
 			exit 1
 		fi
-		ev_open "$2" "$3"
+		open_in_on_time "$2" && ev_open "$2" "$3"
 		;;
 
 	open_in)
