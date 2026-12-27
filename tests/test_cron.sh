@@ -73,3 +73,37 @@ function test_cron_disattivazione_fallita_avvisa {
 	local j; j=$(sock close_all disable_scheduling); is_json "$j"; is_closed 25 3
 	eq "$(jq -r .success <<< "$j")" ""; has "$(jq -r .warning <<< "$j")" "schedules are still ACTIVE"
 }
+
+# "Ferma e disabilita tutto" vale anche per gli avvii ritardati in attesa, che non tornano con "riattiva tutto"
+function test_cron_disattiva_annulla_gli_avvii_ritardati {
+	base; local prima; prima=$(sort "$FAKE/crontab" | grep -v '^$')
+	pg open_in 60 5 Davanti > /dev/null 2>&1; pg open_in 90 5 Retro_DX force > /dev/null 2>&1
+	eq "$(grep -c 'START cron open_in' "$FAKE/crontab")" 4
+	local j; j=$(sock close_all disable_scheduling); is_json "$j"
+	eq "$(jq -r .success <<< "$j")" "All solenoid closed"; eq "$(jq -r .warning <<< "$j")" ""
+	hasnt "$(cat "$FAKE/crontab")" "open_in"
+	sock cron_enable_all_open_close > /dev/null
+	eq "$(sort "$FAKE/crontab" | grep -v '^$')" "$prima"
+}
+function test_cron_chiudi_tutto_lascia_gli_avvii_ritardati {
+	base; pg open_in 60 5 Davanti > /dev/null 2>&1; pg open Retro_SX > /dev/null 2>&1
+	sock close_all > /dev/null; is_closed 10 1
+	eq "$(grep -c 'START cron open_in' "$FAKE/crontab")" 2
+}
+# L'acqua gia' aperta da "avvia per N minuti": chiusa subito, e la sua chiusura programmata non serve piu'
+function test_cron_disattiva_chiude_un_avvio_in_corso {
+	base; pg open_in 0 5 Davanti > /dev/null 2>&1; is_open 25 3
+	sock close_all disable_scheduling > /dev/null; is_closed 25 3
+	hasnt "$(cat "$FAKE/crontab")" "open_in"
+}
+# Se la valvola non si chiude, la chiusura programmata e' l'ultima difesa: deve restare
+function test_cron_disattiva_non_toglie_la_chiusura_a_una_valvola_bloccata {
+	base; pg open_in 0 5 Davanti > /dev/null 2>&1; pg open_in 60 5 Retro_DX > /dev/null 2>&1; echo 25 > "$FAKE/gpio.stuck"
+	has "$(sock close_all disable_scheduling | jq -r .warning)" "failed to close"
+	eq "$(grep 'START cron open_in' "$FAKE/crontab")" "# START cron open_in_stop Davanti"
+}
+function test_cron_avvio_ritardato_non_annullato_avvisa {
+	base; pg open_in 60 5 Davanti > /dev/null 2>&1; touch "$FAKE/crontab.readonly"
+	has "$(sock close_all disable_scheduling | jq -r .warning)" "schedules are still ACTIVE"
+	eq "$(grep -c 'START cron open_in' "$FAKE/crontab")" 2 "avvio e chiusura restano insieme"
+}

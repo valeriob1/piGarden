@@ -132,6 +132,8 @@ function socket_server_command {
 		close_all)
 			local scheduling_failed=0
 			if [ "$arg2" == "disable_scheduling" ]; then
+				# Prima di chiudere: anche un avvio ritardato in attesa e' una schedulazione
+				open_in_cancel_all &> /dev/null || scheduling_failed=1
 				cron_disable_all_open_close &> /dev/null || scheduling_failed=1
 			fi
 			close_all &> /dev/null

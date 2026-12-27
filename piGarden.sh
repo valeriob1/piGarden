@@ -330,6 +330,33 @@ function open_in_clean {
 }
 
 #
+# Annulla gli avvii ritardati non ancora partiti di tutte le elettrovalvole. Dove la valvola e' gia' aperta
+# la chiusura programmata resta: la toglie ev_close, dopo aver chiuso davvero
+#
+function open_in_cancel_all {
+	local failed=0
+	local i
+	for i in $(seq $EV_TOTAL)
+	do
+		local a=EV"$i"_ALIAS
+		local al=${!a}
+		local entry
+		if ! entry=$(cron_get open_in "$al" 2> /dev/null); then
+			failed=1
+			continue
+		fi
+		[ -n "$entry" ] || continue
+		if cron_del open_in "$al" > /dev/null 2>&1; then
+			log_write "irrigate" "info" "Delayed start of solenoid '$al' cancelled"
+			open_in_clean "$al"
+		else
+			failed=1
+		fi
+	done
+	return $failed
+}
+
+#
 # Verifica se un avvio ritardato, lanciato dal cron, va eseguito. Le sue righe indicano giorno del mese e
 # giorno della settimana, che per cron sono alternativi: una riga rimasta scatterebbe anche in altri giorni.
 # L'orario esatto arriva in PIGARDEN_OPEN_AT; senza, non e' un avvio ritardato e non c'e' nulla da verificare
